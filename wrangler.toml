@@ -1,17 +1,21 @@
 name = "ruochu-drop"
 main = "src/index.js"
-compatibility_date = "2026-01-01"
+compatibility_date = "2026-04-01"
 
 [vars]
 SITE_DOMAIN = "drop.ruochu.wiki"
 MAX_FILE_MB = "50"
 CHUNK_SIZE = "393216"
 
-# 部署至 Cloudflare Workers 前先创建 D1 数据库并填入 database_id：
-# wrangler d1 create ruochu-drop-db
-# wrangler d1 execute ruochu-drop-db --remote --file=./schema.sql
-# wrangler secret put MASTER_PASSWORD
-# 部署前再创建数据库并填入 database_id
+[triggers]
+crons = ["0 */2 * * *"]
+
+# 部署前创建 D1 数据库并取消下方注释：
+#   npx wrangler d1 create ruochu-drop-db
+#   npx wrangler d1 execute ruochu-drop-db --remote --file=./schema.sql
+#   npx wrangler secret put MASTER_PASSWORD
+#   npx wrangler secret put SESSION_SECRET
+#
 # [[d1_databases]]
 # binding = "DB"
 # database_name = "ruochu-drop-db"

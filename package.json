@@ -2,13 +2,14 @@
   "name": "ruochu-drop",
   "version": "1.0.0",
   "private": true,
-  "description": "跨设备加密文件中转柜与云剪贴板（Cloudflare Workers + D1 / Node.js 26 SQLite 双运行时）",
   "type": "module",
   "scripts": {
-    "test": "node --test test/drop.test.mjs",
-    "preview": "node local-server.mjs"
+    "test": "node --test",
+    "preview": "node local-server.mjs",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
   },
   "engines": {
-    "node": ">=22.5.0"
+    "node": ">=26.0.0"
   }
 }

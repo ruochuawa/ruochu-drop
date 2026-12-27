@@ -1,4 +1,4 @@
-// 使用 Node.js 26 内置的 node:sqlite 模拟 Cloudflare D1，支持本机零依赖预览与自有服务器独立部署
+// 使用 Node.js 26 内置的 node:sqlite 模拟 Cloudflare D1，支持本机零依赖预览与独立部署
 import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
@@ -6,89 +6,43 @@ import worker, { ensureSchema } from './src/index.js';
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
-export function createExecutionContext(extra = {}) {
-  const pending = new Set();
-  return {
-    ...extra,
-    waitUntil(promise) {
-      const tracked = Promise.resolve(promise)
-        .catch(() => {})
-        .finally(() => pending.delete(tracked));
-      pending.add(tracked);
-    },
-    passThroughOnException() {},
-    async flush() {
-      while (pending.size > 0) {
-        await Promise.all([...pending]);
-      }
-    },
-  };
-}
-
 export function createSqliteD1Adapter(dbPath = ':memory:') {
   const sqlite = new DatabaseSync(dbPath);
   sqlite.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
 
-  function makeStatement(sql, bound = []) {
-    return {
-      bind(...args) {
-        return makeStatement(
-          sql,
-          args.map((v) => (v === undefined ? null : v))
-        );
-      },
-      _execNow() {
-        const stmt = sqlite.prepare(sql);
-        if (/^\s*(SELECT|PRAGMA|WITH)\b|\bRETURNING\b/i.test(sql)) {
-          const results = stmt.all(...bound);
-          return {
-            results,
-            success: true,
-            meta: { changes: results.length, last_row_id: 0 },
-          };
-        }
-        const info = stmt.run(...bound);
-        return {
-          results: [],
-          success: true,
-          meta: {
-            changes: Number(info.changes || 0),
-            last_row_id: Number(info.lastInsertRowid || 0),
-          },
-        };
-      },
-      async first(colName) {
-        const stmt = sqlite.prepare(sql);
-        const row = stmt.get(...bound) || null;
-        if (!row) return null;
-        return colName ? row[colName] : row;
-      },
-      async all() {
-        const stmt = sqlite.prepare(sql);
-        const results = stmt.all(...bound);
-        return { results, success: true };
-      },
-      async run() {
-        return this._execNow();
-      },
-    };
-  }
-
   return {
     _raw: sqlite,
     prepare(sql) {
-      return makeStatement(sql);
-    },
-    async batch(statements) {
-      sqlite.exec('BEGIN IMMEDIATE');
-      try {
-        const out = statements.map((s) => s._execNow());
-        sqlite.exec('COMMIT');
-        return out;
-      } catch (err) {
-        sqlite.exec('ROLLBACK');
-        throw err;
-      }
+      let bound = [];
+      const api = {
+        bind(...args) {
+          bound = args.map((v) => (v === undefined ? null : v));
+          return api;
+        },
+        async first(colName) {
+          const stmt = sqlite.prepare(sql);
+          const row = stmt.get(...bound) || null;
+          if (!row) return null;
+          return colName ? row[colName] : row;
+        },
+        async all() {
+          const stmt = sqlite.prepare(sql);
+          const results = stmt.all(...bound);
+          return { results, success: true };
+        },
+        async run() {
+          const stmt = sqlite.prepare(sql);
+          const info = stmt.run(...bound);
+          return {
+            success: true,
+            meta: {
+              changes: Number(info.changes || 0),
+              last_row_id: Number(info.lastInsertRowid || 0),
+            },
+          };
+        },
+      };
+      return api;
     },
   };
 }
@@ -119,20 +73,16 @@ export function resolveStartupConfig(envVars = process.env) {
   const port = Number(envVars.PORT || 4185);
   const host = String(envVars.HOST || '127.0.0.1').trim();
   const rawMaster = String(envVars.MASTER_PASSWORD || '').trim();
-  const requireMaster = envVars.REQUIRE_MASTER_PASSWORD === '1';
   const isLoopback = host === '127.0.0.1' || host === 'localhost';
 
-  if (requireMaster && !rawMaster) {
-    throw new Error('已启用 REQUIRE_MASTER_PASSWORD=1，必须通过环境变量 MASTER_PASSWORD 设置强主密码');
-  }
   if (!isLoopback && !rawMaster) {
-    throw new Error(`当前监听地址为 ${host}（非本机回环），拒绝使用默认预览口令，请先设置环境变量 MASTER_PASSWORD`);
+    throw new Error(`当前监听地址为 ${host}（非本机回环），请先通过环境变量 MASTER_PASSWORD 设置强主密码`);
   }
 
   return {
     port,
     host,
-    masterPassword: rawMaster || 'ruochu-local-preview',
+    masterPassword: rawMaster || 'ruochu-drop-preview',
     usingDefaultPassword: !rawMaster,
     dbFile: envVars.DB_FILE || ':memory:',
     siteDomain: envVars.SITE_DOMAIN || `${host}:${port}`,
@@ -147,14 +97,14 @@ export async function seedDemoPreviewData(db) {
   const now = Date.now();
   await db
     .prepare(
-      `INSERT OR IGNORE INTO clips (id, content, device_label, pinned, created_at, expires_at)
-       VALUES (?1, ?2, ?3, 1, ?4, 0)`
+      'INSERT OR IGNORE INTO clips (id, content, device_label, pinned, created_at, expires_at) VALUES (?, ?, ?, 1, ?, ?)'
     )
     .bind(
-      'clip_demo_preview',
-      '欢迎体验文件快传与云剪贴板本机预览：可上传文件生成 6 位取件码，也可在此同步常用命令或文本片段。',
-      '本机预览台',
-      now - 60000
+      'c_demo_welcome',
+      '欢迎使用 Ruochu Drop 本机预览：可在此跨设备同步文本剪贴板，或分片上传文件并生成 6 位取件码。',
+      '本机预览',
+      now,
+      now + 7 * 24 * 3600 * 1000
     )
     .run();
 }
@@ -180,8 +130,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     SITE_DOMAIN: cfg.siteDomain,
     MASTER_PASSWORD: cfg.masterPassword,
     SESSION_SECRET: process.env.SESSION_SECRET || '',
-    MAX_FILE_MB: String(cfg.maxFileMb),
-    CHUNK_SIZE: String(cfg.chunkSize),
+    MAX_FILE_MB: cfg.maxFileMb,
+    CHUNK_SIZE: cfg.chunkSize,
   };
 
   const server = http.createServer(async (req, res) => {
@@ -195,6 +145,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         if (Array.isArray(v)) v.forEach((x) => headers.append(k, x));
         else if (v !== undefined) headers.set(k, v);
       }
+      if (!headers.has('cf-connecting-ip')) {
+        headers.set('cf-connecting-ip', req.socket?.remoteAddress || '127.0.0.1');
+      }
       const url = `http://${req.headers.host || `${cfg.host}:${cfg.port}`}${req.url}`;
       const webReq = new Request(url, {
         method: req.method,
@@ -202,20 +155,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         body: bodyBuf,
       });
 
-      const ctx = createExecutionContext({
-        remoteAddress: req.socket?.remoteAddress || '127.0.0.1',
-      });
+      const ctx = {
+        waitUntil(promise) {
+          Promise.resolve(promise).catch((err) => console.error('[Ruochu Drop 后台任务异常]', err));
+        },
+      };
+
       const webRes = await worker.fetch(webReq, env, ctx);
       res.statusCode = webRes.status;
       webRes.headers.forEach((val, key) => res.setHeader(key, val));
       const arr = Buffer.from(await webRes.arrayBuffer());
       res.end(arr);
-      await ctx.flush();
     } catch (err) {
       if (err && err.statusCode === 413) {
         res.statusCode = 413;
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.setHeader('Connection', 'close');
         res.end(JSON.stringify({ error: '请求体超出 2 MB 限制' }));
         return;
       }
